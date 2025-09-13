@@ -1,0 +1,141 @@
+import streamlit as st
+import sqlite3
+import docx
+import re
+from PyPDF2 import PdfReader
+from datetime import datetime
+
+# ===============================
+# DATABASE SETUP
+# ===============================
+conn = sqlite3.connect("recruitbot.db")
+c = conn.cursor()
+
+# Create tables if not exist
+c.execute('''CREATE TABLE IF NOT EXISTS candidates
+             (id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT, email TEXT, skills TEXT, parsed_resume TEXT)''')
+
+c.execute('''CREATE TABLE IF NOT EXISTS interviews
+             (id INTEGER PRIMARY KEY AUTOINCREMENT,
+              candidate_email TEXT, interview_date TEXT, interview_time TEXT)''')
+conn.commit()
+
+# ===============================
+# HELPER FUNCTIONS
+# ===============================
+def parse_resume_text(text):
+    """Extract candidate info from raw text."""
+    name = re.findall(r"([A-Z][a-z]+\s[A-Z][a-z]+)", text)
+    email = re.findall(r"[\w\.-]+@[\w\.-]+", text)
+    skills = re.findall(r"(Python|Java|SQL|C\+\+|Machine Learning|AI|Excel)", text, re.IGNORECASE)
+
+    return {
+        "name": name[0] if name else "Not Found",
+        "email": email[0] if email else "Not Found",
+        "skills": ", ".join(set(skills)) if skills else "Not Found",
+        "parsed_resume": text[:500]  # store snippet
+    }
+
+def parse_pdf(file):
+    pdf = PdfReader(file)
+    text = ""
+    for page in pdf.pages:
+        text += page.extract_text() or ""
+    return text
+
+def parse_docx(file):
+    doc = docx.Document(file)
+    text = "\n".join([p.text for p in doc.paragraphs])
+    return text
+
+def add_candidate_to_db(candidate):
+    c.execute("INSERT INTO candidates (name,email,skills,parsed_resume) VALUES (?,?,?,?)",
+              (candidate["name"], candidate["email"], candidate["skills"], candidate["parsed_resume"]))
+    conn.commit()
+
+def schedule_interview(email, date, time):
+    c.execute("INSERT INTO interviews (candidate_email, interview_date, interview_time) VALUES (?,?,?)",
+              (email, date, time))
+    conn.commit()
+
+# ===============================
+# STREAMLIT APP
+# ===============================
+st.set_page_config(page_title="RecruitBot", page_icon="🤖", layout="wide")
+
+st.title("🤖 RecruitBot - AI-Powered IT Recruitment Assistant")
+
+# Chat-style container
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+# Display previous messages
+for msg in st.session_state.messages:
+    with st.chat_message(msg["role"]):
+        st.markdown(msg["content"])
+
+# User input
+if user_input := st.chat_input("Ask RecruitBot anything (resume, jobs, interviews)..."):
+    st.session_state.messages.append({"role": "user", "content": user_input})
+    response = "I didn't understand that. Try uploading your resume, checking jobs, or scheduling an interview."
+
+    # Simple rule-based responses
+    if "hello" in user_input.lower():
+        response = "Hello! I’m RecruitBot 👋. I can help you parse resumes, check job matches, and schedule interviews."
+    elif "schedule" in user_input.lower():
+        response = "Sure! Please provide candidate email, date, and time for the interview."
+    elif "job" in user_input.lower() or "jd" in user_input.lower():
+        response = "Paste the Job Description and I’ll compare it with your uploaded resume."
+    elif "resume" in user_input.lower():
+        response = "Please upload your resume (PDF or DOCX) using the sidebar."
+
+    st.session_state.messages.append({"role": "assistant", "content": response})
+
+    with st.chat_message("assistant"):
+        st.markdown(response)
+
+# ===============================
+# SIDEBAR FEATURES
+# ===============================
+st.sidebar.header("📂 RecruitBot Features")
+
+# Resume upload
+resume_file = st.sidebar.file_uploader("Upload Resume (PDF/DOCX)", type=["pdf", "docx"])
+if resume_file:
+    if resume_file.type == "application/pdf":
+        text = parse_pdf(resume_file)
+    else:
+        text = parse_docx(resume_file)
+
+    candidate = parse_resume_text(text)
+    add_candidate_to_db(candidate)
+
+    st.sidebar.success(f"✅ Resume uploaded for {candidate['name']}")
+    st.sidebar.json(candidate)
+
+# Job Description matching
+jd_text = st.sidebar.text_area("Paste Job Description")
+if jd_text and resume_file:
+    match_score = 0
+    for skill in candidate["skills"].split(", "):
+        if skill.lower() in jd_text.lower():
+            match_score += 10
+    st.sidebar.info(f"📊 Resume–JD Match Score: {match_score}%")
+
+# Interview scheduling
+st.sidebar.subheader("📅 Schedule Interview")
+email = st.sidebar.text_input("Candidate Email")
+date = st.sidebar.date_input("Date")
+time = st.sidebar.time_input("Time")
+
+if st.sidebar.button("Schedule Interview"):
+    schedule_interview(email, str(date), str(time))
+    st.sidebar.success(f"✅ Interview scheduled for {email} on {date} at {time}")
+
+# ===============================
+# DEPLOYMENT NOTE
+# ===============================
+st.sidebar.markdown("---")
+st.sidebar.info("💡 Tip: Deploy this app on [Streamlit Cloud](https://streamlit.io/cloud) for easy sharing!")
+
